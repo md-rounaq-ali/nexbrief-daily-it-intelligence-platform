@@ -79,7 +79,7 @@ const renderSharedLayout = ({ title, description, canonicalPath, jsonLdScripts =
   <link rel="icon" type="image/png" href="/images/favicon.png" />
   <link rel="icon" type="image/svg+xml" href="/images/favicon.svg" />
   <link rel="apple-touch-icon" href="/images/apple-touch-icon.png" />
-  <link rel="stylesheet" href="/css/style.css?v=4" />
+  <link rel="stylesheet" href="/css/style.css?v=6" />
 </head>
 <body>
   <nav class="navbar scrolled" id="navbar">
@@ -148,7 +148,7 @@ const renderSharedLayout = ({ title, description, canonicalPath, jsonLdScripts =
   </footer>
 
   <div class="toast" id="toast" role="alert" aria-live="polite"></div>
-  <script src="/js/pwa.js?v=4"></script>
+  <script src="/js/pwa.js?v=6"></script>
   <script>
     // Mobile nav toggle on Archive page
     document.getElementById('archive-mobile-toggle')?.addEventListener('click', () => {

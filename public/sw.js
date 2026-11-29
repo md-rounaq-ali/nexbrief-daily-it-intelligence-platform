@@ -1,7 +1,7 @@
 // NexBrief Service Worker — PWA Offline Shell Cache + 7 AM IST Web Push Notifications
 'use strict';
 
-const CACHE_NAME = 'nexbrief-shell-v5';
+const CACHE_NAME = 'nexbrief-shell-v6';
 const PRECACHE_URLS = [
   '/',
   '/manifest.json',

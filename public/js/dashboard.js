@@ -319,9 +319,17 @@ if (dashSearchInput) {
   });
 }
 
+const resetDashboardSearch = () => {
+  const inp = $('#dashboard-search-input');
+  if (inp) inp.value = '';
+  $('#dash-search-clear')?.classList.add('hidden');
+  $('#dash-search-count')?.classList.add('hidden');
+};
+
 // ── Render Digest ─────────────────────────────────────────────────────────────
 const renderDigest = (digest) => {
   currentDigest = digest;
+  resetDashboardSearch();
 
   const itList = digest.itNews || [];
   const eduList = digest.educationNews || [];
@@ -337,12 +345,13 @@ const renderDigest = (digest) => {
 
   // Delivery badge
   const badge = $('#delivery-status');
+  const badgeWrap = $('#delivery-badge');
   if (digest.status === 'sent' && digest.sentAt) {
     badge.textContent = `Sent at ${new Date(digest.sentAt).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' })} IST`;
+    if (badgeWrap) { badgeWrap.style.background = ''; badgeWrap.style.borderColor = ''; badgeWrap.style.color = ''; }
   } else {
     badge.textContent = 'Next delivery: 7:00 AM IST';
-    const el = $('#delivery-badge');
-    if (el) { el.style.background = 'rgba(99,102,241,0.1)'; el.style.borderColor = 'rgba(99,102,241,0.2)'; el.style.color = 'var(--color-primary-light)'; }
+    if (badgeWrap) { badgeWrap.style.background = 'rgba(99,102,241,0.1)'; badgeWrap.style.borderColor = 'rgba(99,102,241,0.2)'; badgeWrap.style.color = 'var(--color-primary-light)'; }
   }
 
   $('#loading-state').classList.add('hidden');
@@ -380,6 +389,8 @@ const loadHistory = async () => {
         </div>
       `;
       card.addEventListener('click', () => {
+        document.querySelectorAll('.history-card.active').forEach(c => c.classList.remove('active'));
+        card.classList.add('active');
         fetch(`${API_BASE}/news/digest/${digest.date}`, { headers: { Authorization: `Bearer ${token}` } })
           .then(r => r.json())
           .then(d => {
@@ -400,8 +411,15 @@ const loadHistory = async () => {
 const openSidebar = () => { $('#sidebar').classList.add('open'); $('#sidebar-overlay').classList.add('active'); document.body.style.overflow = 'hidden'; };
 const closeSidebar = () => { $('#sidebar').classList.remove('open'); $('#sidebar-overlay').classList.remove('active'); document.body.style.overflow = ''; };
 $('#hamburger-btn')?.addEventListener('click', openSidebar);
+$('#mobile-user-avatar')?.addEventListener('click', openSidebar);
 $('#sidebar-close')?.addEventListener('click', closeSidebar);
 $('#sidebar-overlay')?.addEventListener('click', closeSidebar);
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') {
+    closeArticleModal();
+    closeSidebar();
+  }
+});
 document.querySelectorAll('.sidebar-link').forEach(l => l.addEventListener('click', closeSidebar));
 
 // ── Logout ────────────────────────────────────────────────────────────────────

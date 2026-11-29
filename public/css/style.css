@@ -67,6 +67,10 @@ body {
 
 a { color: var(--color-primary-light); text-decoration: none; transition: color var(--transition-fast); }
 a:hover { color: var(--color-primary); }
+button:focus-visible, a:focus-visible, input:focus-visible {
+  outline: 2px solid var(--color-primary-light);
+  outline-offset: 2px;
+}
 
 img { max-width: 100%; display: block; }
 
@@ -1150,6 +1154,10 @@ img { max-width: 100%; display: block; }
   color: var(--color-text);
   line-height: 1.4;
   margin-bottom: 8px;
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
 }
 .preview-card-desc {
   font-size: 13px;
@@ -1173,6 +1181,10 @@ img { max-width: 100%; display: block; }
 .preview-card-source {
   color: var(--color-text-faint);
   font-weight: 500;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 65%;
 }
 .preview-card-link {
   color: #38bdf8;
@@ -1584,6 +1596,10 @@ img { max-width: 100%; display: block; }
   font-size: 11px;
   color: var(--color-text-faint);
   margin-left: auto;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 160px;
 }
 .archive-article-title {
   font-size: 15px;
@@ -1646,4 +1662,11 @@ img { max-width: 100%; display: block; }
 .mini-share-btn.share-li:hover { background: #0a66c2; border-color: #3b82f6; }
 .mini-share-btn.share-x:hover { background: #0284c7; border-color: #38bdf8; }
 .mini-share-btn.share-copy:hover { background: rgba(99, 102, 241, 0.35); border-color: #818cf8; }
+
+@media (max-width: 600px) {
+  .archive-grid,
+  .archive-articles-grid {
+    grid-template-columns: 1fr;
+  }
+}
 

@@ -10,38 +10,33 @@ const TRANSPARENT_GIF = Buffer.from(
 );
 
 /**
- * Record email open asynchronously without blocking pixel delivery
+ * Record email open asynchronously via atomic updates so concurrent opens never throw VersionError
  */
 const recordEmailOpen = async ({ digestId, date, userId }) => {
   try {
-    let digest = null;
+    let filter = null;
     if (digestId && mongoose.Types.ObjectId.isValid(digestId)) {
-      digest = await Digest.findById(digestId).select('openCount openedBy');
+      filter = { _id: new mongoose.Types.ObjectId(digestId) };
     } else if (date && /^\d{4}-\d{2}-\d{2}$/.test(date)) {
-      digest = await Digest.findOne({ date }).select('openCount openedBy');
+      filter = { date };
     }
+    if (!filter) return;
 
-    if (!digest) return;
-
-    digest.openCount = (digest.openCount || 0) + 1;
+    const now = new Date();
+    await Digest.updateOne(filter, { $inc: { openCount: 1 } });
 
     if (userId && mongoose.Types.ObjectId.isValid(userId)) {
-      const idx = (digest.openedBy || []).findIndex(
-        (entry) => entry.userId && entry.userId.toString() === userId
+      const uid = new mongoose.Types.ObjectId(userId);
+      const incRes = await Digest.updateOne(
+        { ...filter, 'openedBy.userId': uid },
+        { $inc: { 'openedBy.$.count': 1 }, $set: { 'openedBy.$.openedAt': now } }
       );
-      if (idx >= 0) {
-        digest.openedBy[idx].count = (digest.openedBy[idx].count || 1) + 1;
-        digest.openedBy[idx].openedAt = new Date();
-      } else {
-        digest.openedBy.push({
-          userId: new mongoose.Types.ObjectId(userId),
-          openedAt: new Date(),
-          count: 1,
+      if (incRes.matchedCount === 0) {
+        await Digest.updateOne(filter, {
+          $push: { openedBy: { userId: uid, openedAt: now, count: 1 } },
         });
       }
     }
-
-    await digest.save();
   } catch (err) {
     console.warn('Email tracking record warning:', err.message);
   }

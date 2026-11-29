@@ -45,9 +45,9 @@ Engineering students, freshers, and software developers in India waste 30–45 m
 
 | Feature | Implementation Highlights |
 | :--- | :--- |
-| 🇮🇳 **India-First Curation (60/40)** | Enforces a **60% India / 40% Global** balance across every section with a 3-day deduplication filter against previously sent digests. |
-| 🎯 **Student-Focused Filtering** | Blocks off-topic gaming, sports, celebrity, and entertainment clickbait while prioritizing Indian IT hiring (TCS, Infosys, Wipro, HCL, GCCs, Internships). |
-| 🤖 **AI *"Why This Matters"*** | Batched **Google Gemini (`gemini-flash-latest`)** summarization with an automatic domain-aware fallback adding a 1-line actionable takeaway to every article. |
+| 🇮🇳 **India-First Curation (60/40)** | Enforces a **60% India / 40% Global** balance across every section with a 7-day + cross-section fuzzy deduplication engine against past digests. |
+| 🎯 **Student-Focused Filtering** | Blocks off-topic gaming, sports, celebrity, package-registry spam, and partisan politics while prioritizing Indian IT hiring (TCS, Infosys, Wipro, HCL, GCCs, Internships). |
+| 🤖 **AI *"Why This Matters"*** | Batched **Google Gemini (`gemini-flash-lite-latest`)** summarization with automatic multi-model fallback adding a 1-line actionable takeaway to every article. |
 | 🗞️ **SEO Public Archive (`/archive`)** | Server-rendered edition archive (`/archive/YYYY-MM-DD`) featuring Open Graph meta tags, `NewsArticle` JSON-LD structured data, and dynamic `/sitemap.xml`. |
 | ⏰ **Live 7 AM IST Countdown** | Timezone-safe `HH:MM:SS` countdown across the homepage, dashboard, and public archive. |
 | 🔔 **VAPID Web Push Alerts** | Morning browser notifications using `web-push` with automatic MongoDB key persistence and stale endpoint cleanup. |
@@ -63,15 +63,15 @@ Engineering students, freshers, and software developers in India waste 30–45 m
 Cron Trigger (7:00 AM IST) / Manual Admin Trigger
    │
    ▼
-[newsService.js] ──► Multi-query NewsAPI fetch + relevance filter + 60/40 India/World mix + 3-day dedup
+[newsService.js] ──► Hybrid NewsAPI + Google News India RSS fetch + package-spam filter + 7-day cross-section dedup
    │
    ▼
 [aiService.js]   ──► Gemini batched JSON call (with smart heuristic fallback) -> adds `whyItMatters`
    │
    ▼
-[MongoDB Atlas]  ──► Saves Digest -> exposes /dashboard, /api/news/preview, /archive/:date & /sitemap.xml
+[MongoDB Atlas]  ──► Atomic single-flight Digest save -> /dashboard, /api/news/preview, /archive/:date & /sitemap.xml
    │
-   ├──► [emailService.js] ──► Brevo Port-443 HTML Digest + 1×1 Open Tracking Pixel (/api/track/open)
+   ├──► [emailService.js] ──► Brevo Port-443 HTML Digest (< 102 KB, clip-free) + 1×1 Open Tracking Pixel (/api/track/open)
    └──► [pushService.js]  ──► Web Push broadcast to all active browser subscriptions (/sw.js)
 ```
 
@@ -81,7 +81,7 @@ Cron Trigger (7:00 AM IST) / Manual Admin Trigger
 
 - **Backend:** Node.js (`>= 18`), Express.js, `node-cron`, `web-push`
 - **Database:** MongoDB Atlas + Mongoose 8
-- **APIs & AI:** NewsAPI.org, Google Gemini API (`gemini-flash-latest`), Brevo Transactional HTTPS API (Port 443)
+- **APIs & AI:** NewsAPI.org, Google News India RSS, Google Gemini API (`gemini-flash-lite-latest`), Brevo Transactional HTTPS API (Port 443)
 - **Auth & Security:** JWT (`jsonwebtoken`), `bcryptjs`, 6-digit expiring email OTP verification
 - **Frontend & PWA:** Semantic HTML5, CSS3, ES6 Vanilla JavaScript, Service Worker + Web App Manifest
 
