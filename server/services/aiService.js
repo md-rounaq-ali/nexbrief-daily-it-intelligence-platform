@@ -87,8 +87,8 @@ const generateGeminiBatchInsights = async (articles) => {
   if (!apiKey || !articles || articles.length === 0) return null;
 
   const modelsToTry = [
-    process.env.GEMINI_MODEL || 'gemini-flash-latest',
-    'gemini-flash-lite-latest',
+    process.env.GEMINI_MODEL || 'gemini-flash-lite-latest',
+    'gemini-flash-latest',
     'gemini-3-flash-preview',
   ];
 

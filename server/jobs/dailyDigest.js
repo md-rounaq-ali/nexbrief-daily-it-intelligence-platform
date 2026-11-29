@@ -77,7 +77,11 @@ const runDailyDigest = async (triggerSource = 'cron') => {
     };
   } catch (error) {
     console.error('❌ Daily digest error:', error);
-    await Digest.findOneAndUpdate({ date: today }, { status: 'failed' }, { upsert: true });
+    // Preserve status='sent' if the digest was already sent cleanly earlier today
+    const current = await Digest.findOne({ date: today }).select('status recipientCount');
+    if (!current || (current.status !== 'sent' && !current.recipientCount)) {
+      await Digest.findOneAndUpdate({ date: today }, { status: 'failed' }, { upsert: true });
+    }
     return { success: false, error: error.message };
   }
 };

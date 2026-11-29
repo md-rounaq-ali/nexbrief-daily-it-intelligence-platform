@@ -40,33 +40,118 @@ const decodeXmlEntities = (str = '') => {
     .replace(/&nbsp;/g, ' ');
 };
 
-/**
- * Load titles from the last N days of sent digests to prevent repeating articles.
- */
-const loadRecentDigestTitles = async (days = 3) => {
-  const titles = new Set();
+// ── Robust Deduplication Helpers (Exact URL + Normalized Title + Fuzzy Overlap) ──
+const STOP_WORDS = new Set([
+  'with', 'that', 'this', 'from', 'into', 'over', 'amid', 'after', 'before',
+  'about', 'india', 'indian', 'news', 'today', 'latest', 'report', 'reports',
+  'says', 'said', 'will', 'have', 'been', 'more', 'most', 'your', 'their',
+  'what', 'when', 'where', 'here', 'how', 'why', 'than', 'only', 'also',
+  'first', 'new', 'big', 'top', 'year', 'years', '2025', '2026', '2027',
+]);
+
+const normalizeTitleExact = (title = '') => {
+  return cleanNewsText(title)
+    .toLowerCase()
+    .replace(/['’"“”]/g, '')
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+};
+
+const extractTitleTokens = (title = '') => {
+  const words = normalizeTitleExact(title).split(' ');
+  const tokens = new Set();
+  for (const w of words) {
+    if (w.length >= 4 && !STOP_WORDS.has(w)) {
+      tokens.add(w);
+    }
+  }
+  return tokens;
+};
+
+const canonicalizeUrl = (rawUrl = '') => {
   try {
-    const recentDigests = await Digest.find({ status: 'sent' })
+    const u = new URL(rawUrl);
+    u.search = '';
+    u.hash = '';
+    return u.toString().toLowerCase();
+  } catch {
+    return String(rawUrl).toLowerCase().trim();
+  }
+};
+
+const isFuzzyTitleDuplicate = (candidateTokens, existingTokenSets) => {
+  if (!candidateTokens || candidateTokens.size < 3) return false;
+  for (const existingSet of existingTokenSets) {
+    if (existingSet.size < 3) continue;
+    let overlap = 0;
+    for (const tok of candidateTokens) {
+      if (existingSet.has(tok)) overlap++;
+    }
+    const minLen = Math.min(candidateTokens.size, existingSet.size);
+    // If >= 65% of meaningful words match (and at least 3 distinct shared words), treat as duplicate/syndicated story
+    if (overlap >= 3 && overlap / minLen >= 0.65) {
+      return true;
+    }
+  }
+  return false;
+};
+
+/**
+ * Create shared deduplication state seeded with ALL articles from the last N days of digests
+ * (regardless of status: sent/failed/draft — excludes today's current date only if regenerating today).
+ */
+const createDedupTracker = async (days = 7, excludeDate = null) => {
+  const seenUrls = new Set();
+  const seenTitles = new Set();
+  const tokenSets = [];
+
+  try {
+    const query = excludeDate ? { date: { $lt: excludeDate } } : {};
+    const recentDigests = await Digest.find(query)
       .sort({ date: -1 })
       .limit(days)
-      .select('itNews educationNews generalNews');
+      .select('date itNews educationNews generalNews');
 
     for (const digest of recentDigests) {
       for (const section of [digest.itNews, digest.educationNews, digest.generalNews]) {
-        if (section) {
-          for (const article of section) {
-            if (article.title) {
-              titles.add(article.title.toLowerCase().trim());
-            }
+        if (!section) continue;
+        for (const article of section) {
+          if (article.url) seenUrls.add(canonicalizeUrl(article.url));
+          if (article.title) {
+            const norm = normalizeTitleExact(article.title);
+            if (norm) seenTitles.add(norm);
+            const toks = extractTitleTokens(article.title);
+            if (toks.size >= 3) tokenSets.push(toks);
           }
         }
       }
     }
-    console.log(`   📋 Loaded ${titles.size} titles from last ${days} digests for dedup`);
+    console.log(`   📋 Loaded ${seenTitles.size} unique historical titles across last ${recentDigests.length} digests (7-day + cross-section dedup)`);
   } catch (err) {
-    console.warn('   ⚠️ Could not load recent digest titles for dedup:', err.message);
+    console.warn('   ⚠️ Could not load recent digest history for dedup:', err.message);
   }
-  return titles;
+
+  return {
+    isDuplicate(url, title) {
+      const cUrl = canonicalizeUrl(url);
+      const norm = normalizeTitleExact(title);
+      if (!norm) return true;
+      if (cUrl && seenUrls.has(cUrl)) return true;
+      if (seenTitles.has(norm)) return true;
+      const toks = extractTitleTokens(title);
+      if (isFuzzyTitleDuplicate(toks, tokenSets)) return true;
+      return false;
+    },
+    markUsed(url, title) {
+      const cUrl = canonicalizeUrl(url);
+      const norm = normalizeTitleExact(title);
+      if (cUrl) seenUrls.add(cUrl);
+      if (norm) seenTitles.add(norm);
+      const toks = extractTitleTokens(title);
+      if (toks.size >= 3) tokenSets.push(toks);
+    },
+  };
 };
 
 /**
@@ -100,13 +185,13 @@ const safeFetchArticles = async (url) => {
 };
 
 /**
- * Fetch real-time India-focused news from Google News India RSS (zero delay, free fallback & India booster)
+ * Fetch real-time India-focused news from Google News India RSS
  */
 const safeFetchGoogleNewsRSS = async (searchQuery, markAsIndia = true, limit = 20) => {
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), 9000);
   try {
-    const rssUrl = `https://news.google.com/rss/search?q=${encodeURIComponent(searchQuery + ' when:3d')}&hl=en-IN&gl=IN&ceid=IN:en`;
+    const rssUrl = `https://news.google.com/rss/search?q=${encodeURIComponent(`(${searchQuery}) when:2d`)}&hl=en-IN&gl=IN&ceid=IN:en`;
     const response = await fetch(rssUrl, {
       headers: { 'User-Agent': 'NexBrief/1.0 (+https://nexbrief-news.onrender.com)' },
       signal: controller.signal,
@@ -117,7 +202,7 @@ const safeFetchGoogleNewsRSS = async (searchQuery, markAsIndia = true, limit = 2
     const xml = await response.text();
     const itemMatches = xml.match(/<item>[\s\S]*?<\/item>/g) || [];
     const articles = [];
-    const maxAgeMs = 4 * 24 * 60 * 60 * 1000;
+    const maxAgeMs = 3 * 24 * 60 * 60 * 1000;
 
     for (const block of itemMatches) {
       if (articles.length >= limit) break;
@@ -128,7 +213,6 @@ const safeFetchGoogleNewsRSS = async (searchQuery, markAsIndia = true, limit = 2
 
       const sourceName = cleanNewsText(decodeXmlEntities(rawSource)) || 'India News';
       let title = cleanNewsText(decodeXmlEntities(rawTitle));
-      // Google News RSS appends " - Source Name" to titles
       if (sourceName && title.endsWith(` - ${sourceName}`)) {
         title = title.slice(0, -(` - ${sourceName}`.length)).trim();
       } else {
@@ -161,7 +245,7 @@ const safeFetchGoogleNewsRSS = async (searchQuery, markAsIndia = true, limit = 2
 };
 
 /**
- * STRICT RELEVANCE FILTER
+ * STRICT RELEVANCE FILTER (Blocks gaming, entertainment, sports, politics op-eds, irrelevant junk)
  */
 const IRRELEVANT_KEYWORDS = [
   'gta', 'grand theft auto', 'playstation', 'xbox', 'nintendo', 'gaming',
@@ -171,18 +255,36 @@ const IRRELEVANT_KEYWORDS = [
   'music album', 'box office', 'ott release', 'web series', 'reality show',
   'reality tv', 'talk show', 'award show', 'oscar', 'grammy', 'golden globe',
   'cricket', 'ipl', 'football', 'fifa', 'nba', 'tennis', 'wrestling', 'wwe',
-  'icc', 'bcci', 'olympics', 'asian games', 'sports match',
+  'icc', 'bcci', 'olympics', 'asian games', 'sports match', 'khel mahakumbh',
+  'unveils mascot', 'mascot of', 'sports festival',
   'bollywood', 'fashion', 'beauty tips', 'recipe', 'cooking', 'horoscope',
   'astrology', 'zodiac', 'makeup', 'skincare', 'diet', 'weight loss',
   'leaked video', 'leaked photos', 'viral video', 'meme', 'tiktok viral',
   'election rally', 'vote bank', 'political party', 'minister speech',
   'democrats', 'republicans', 'gop ', 'gop.', 'senator', 'congressman',
   'white house', 'oval office', 'partisan', 'new york post', 'breitbart',
+  'trump', 'bjp', 'oppn ', 'undermining democratic',
+  'khabarhub', 'nepal', 'kathmandu', 'disaster shelter', 'cyclone shelter',
+  'jsw motors', 'maiden car venture', 'handouts to a system',
 ];
 
-const isRelevantArticle = (title, description) => {
-  const text = `${title || ''} ${description || ''}`.toLowerCase();
+const isRelevantArticle = (title, description, source) => {
+  const text = `${title || ''} ${description || ''} ${source || ''}`.toLowerCase();
   return !IRRELEVANT_KEYWORDS.some((kw) => text.includes(kw));
+};
+
+/**
+ * Section-specific topic validators so unrelated articles cannot leak into IT or Education.
+ */
+const IT_TOPIC_REGEX = /\b(ai|artificial intelligence|machine learning|llm|chatgpt|openai|gemini|claude|copilot|software|developer|developers|coding|programming|python|javascript|typescript|react|node\.js|flutter|rust|java|github|open source|framework|api|sdk|cybersecurity|cyber|data breach|ransomware|malware|vulnerability|zero-day|zero day|cert-in|cloud|aws|azure|google cloud|devops|docker|kubernetes|microservice|tcs|infosys|wipro|hcl|hcltech|cognizant|accenture|tech mahindra|capgemini|ltimindtree|it hiring|tech hiring|tech job|software engineer|internship|fresher|campus placement|off-campus|半导体|semiconductor|nvidia|chipmaker|tech layoff|saas|startup|tech sector|database|sql|mongodb|data center)\b/i;
+
+const EDU_TOPIC_REGEX = /\b(university|college|campus|student|students|degree|education|edtech|b\.tech|m\.tech|engineering|gate|aicte|ugc|iit|nit|iiit|iisc|bits|scholarship|placement|placements|hackathon|nptel|swayam|exam|curriculum|research|researchers|scientists|scientific|study|discovery|breakthrough|space|isro|nasa|satellite|pslv|quantum|physics|chemistry|biology|robotics)\b/i;
+
+const isValidForSection = (sectionType, title, description) => {
+  const text = `${title || ''} ${description || ''}`;
+  if (sectionType === 'it') return IT_TOPIC_REGEX.test(text);
+  if (sectionType === 'edu') return EDU_TOPIC_REGEX.test(text);
+  return true;
 };
 
 /**
@@ -209,6 +311,7 @@ const isIndiaRelated = (title, description, source, forceIndia = false) => {
     'microsoft india', 'google india', 'oracle india', 'ibm india',
     'deloitte india', 'capgemini india', 'times of india', 'economic times',
     'hindustan times', 'moneycontrol', 'livemint', 'ndtv', 'business standard',
+    'analytics insight', 'analytics india',
     'nifty', 'sensex', 'bse', 'nse',
     'smart india hackathon', 'hiring india', 'placement india',
     'tier 2', 'campus recruitment india',
@@ -228,11 +331,17 @@ const IT_PRIORITY = {
 
 const isJobRelated = (text) => {
   const t = text.toLowerCase();
-  const jobRegex = /\b(hiring|recruitment|internship|internships|intern|fresher|freshers|off-campus|off campus|campus placement|placement drive|walk-in|job opening|jobs|vacancy|vacancies|layoff|layoffs|workforce|entry level|junior developer|graduate trainee|associate engineer|naukri|software engineer role|tech hiring)\b/i;
+  const jobRegex = /\b(hiring|recruitment|internship|internships|intern|fresher|freshers|off-campus|off campus|campus placement|placement drive|walk-in|job opening|jobs|vacancy|vacancies|layoff|layoffs|entry level|junior developer|graduate trainee|associate engineer|naukri|software engineer role|tech hiring)\b/i;
   return jobRegex.test(t);
 };
 
-const mixIndiaAndWorld = (liveArticles, min, max, categorizeFn, recentTitles) => {
+/**
+ * Select & mix section articles while enforcing:
+ * - Global 7-day + Cross-section uniqueness via shared `dedupTracker`
+ * - Strict relevance & section-topic filters
+ * - 60% India / 40% World target balance
+ */
+const mixIndiaAndWorld = (liveArticles, min, max, categorizeFn, dedupTracker, sectionType = 'general') => {
   const cleanArticles = (liveArticles || []).filter(
     (a) =>
       a.title &&
@@ -242,24 +351,33 @@ const mixIndiaAndWorld = (liveArticles, min, max, categorizeFn, recentTitles) =>
       !a.title.toLowerCase().includes('removed')
   );
 
-  const relevantArticles = cleanArticles.filter((a) =>
-    isRelevantArticle(a.title, a.description)
+  const relevantArticles = cleanArticles.filter(
+    (a) =>
+      isRelevantArticle(a.title, a.description, a.source?.name) &&
+      isValidForSection(sectionType, a.title, a.description)
   );
 
-  const seenUrls = new Set();
-  const seenTitles = new Set();
+  // Deduplicate within raw candidates + against 7-day history + previously selected sections
+  const batchSeenUrls = new Set();
+  const batchSeenTitles = new Set();
+  const batchTokenSets = [];
   const uniqueLive = [];
 
   for (const a of relevantArticles) {
     const cleanTitle = cleanNewsText(a.title);
     const cleanDesc = cleanNewsText(a.description) || 'Click to read the full article.';
-    const titleNorm = cleanTitle.toLowerCase();
+    const titleNorm = normalizeTitleExact(cleanTitle);
+    const cUrl = canonicalizeUrl(a.url);
+    const toks = extractTitleTokens(cleanTitle);
 
-    if (!cleanTitle || seenUrls.has(a.url) || seenTitles.has(titleNorm)) continue;
-    if (recentTitles.has(titleNorm)) continue;
+    if (!titleNorm || !cUrl) continue;
+    if (dedupTracker.isDuplicate(a.url, cleanTitle)) continue;
+    if (batchSeenUrls.has(cUrl) || batchSeenTitles.has(titleNorm)) continue;
+    if (isFuzzyTitleDuplicate(toks, batchTokenSets)) continue;
 
-    seenUrls.add(a.url);
-    seenTitles.add(titleNorm);
+    batchSeenUrls.add(cUrl);
+    batchSeenTitles.add(titleNorm);
+    if (toks.size >= 3) batchTokenSets.push(toks);
 
     const cat = categorizeFn(`${cleanTitle} ${cleanDesc}`);
 
@@ -303,6 +421,11 @@ const mixIndiaAndWorld = (liveArticles, min, max, categorizeFn, recentTitles) =>
     if (!a.isIndia && b.isIndia) return 1;
     return new Date(b.publishedAt) - new Date(a.publishedAt);
   });
+
+  // Register selected articles into shared tracker so later sections NEVER repeat them!
+  for (const selected of combined) {
+    dedupTracker.markUsed(selected.url, selected.title);
+  }
 
   return combined;
 };
@@ -371,116 +494,124 @@ const categorizeEducation = (text) => {
 };
 
 /**
- * Helper to build NewsAPI `/everything` URL using a 3-day IST date range
- * (prevents empty results right after midnight IST due to NewsAPI's 24h free-tier lag)
+ * Helper to build NewsAPI `/everything` URL using a 2-day IST date range
  */
 const buildEverythingUrl = (query, pageSize = 25) => {
-  const fromDate = getDaysAgoIST(3);
+  const fromDate = getDaysAgoIST(2);
   const toDate = getTodayIST();
   return `${BASE_URL}/everything?q=${encodeURIComponent(query)}&language=en&from=${fromDate}&to=${toDate}&sortBy=publishedAt&pageSize=${pageSize}&apiKey=${NEWS_API_KEY}`;
 };
 
-/**
- * fetchITNews — Hybrid NewsAPI + Google News India RSS
- */
-const fetchITNews = async (recentTitles) => {
-  try {
-    const indiaJobsUrl = buildEverythingUrl(
-      'India AND (hiring OR recruitment OR internship OR "campus placement" OR fresher OR TCS OR Infosys OR Wipro OR HCL OR Cognizant OR Accenture)',
-      25
-    );
-    const devToolsUrl = buildEverythingUrl(
-      '(OpenAI OR ChatGPT OR Gemini OR Claude OR "Agentic AI" OR React OR Python OR GitHub OR cybersecurity OR AWS OR Kubernetes) AND (developer OR software OR AI OR cloud OR programming)',
-      25
-    );
-    const globalTechUrl = `${BASE_URL}/top-headlines?category=technology&language=en&pageSize=30&apiKey=${NEWS_API_KEY}`;
+const fetchRawITPool = async () => {
+  const indiaJobsUrl = buildEverythingUrl(
+    'India AND ("IT hiring" OR "tech hiring" OR internship OR "campus placement" OR fresher OR TCS OR Infosys OR Wipro OR HCL OR Cognizant OR Accenture OR "software engineer")',
+    25
+  );
+  const devToolsUrl = buildEverythingUrl(
+    '(OpenAI OR ChatGPT OR Gemini OR Claude OR "Agentic AI" OR React OR Python OR GitHub OR cybersecurity OR AWS OR Kubernetes) AND (developer OR software OR AI OR cloud OR programming)',
+    25
+  );
+  const globalTechUrl = `${BASE_URL}/top-headlines?category=technology&language=en&pageSize=30&apiKey=${NEWS_API_KEY}`;
 
-    const [indiaJobsRss, devTools, indiaJobsApi, globalTech] = await Promise.all([
-      safeFetchGoogleNewsRSS('India IT hiring TCS Infosys Wipro internship fresher software jobs', true, 16),
-      safeFetchArticles(devToolsUrl),
-      safeFetchArticles(indiaJobsUrl),
-      safeFetchArticles(globalTechUrl),
-    ]);
+  const [indiaJobsRss, indiaTechRss, devTools, indiaJobsApi, globalTech] = await Promise.all([
+    safeFetchGoogleNewsRSS('("IT hiring" OR "tech jobs" OR "campus placement" OR internship OR fresher) AND (TCS OR Infosys OR Wipro OR HCL OR Cognizant OR software OR developer) AND India', true, 16),
+    safeFetchGoogleNewsRSS('("Artificial Intelligence" OR "Software Engineering" OR Cybersecurity OR "Cloud Computing" OR OpenAI OR "Data Breach") AND India', true, 14),
+    safeFetchArticles(devToolsUrl),
+    safeFetchArticles(indiaJobsUrl),
+    safeFetchArticles(globalTechUrl),
+  ]);
 
-    const combined = [...indiaJobsRss, ...indiaJobsApi, ...devTools, ...globalTech];
-    const results = mixIndiaAndWorld(combined, 10, 20, categorizeIT, recentTitles);
-
-    results.sort((a, b) => {
-      if (a.isIndia && !b.isIndia) return -1;
-      if (!a.isIndia && b.isIndia) return 1;
-      const pa = IT_PRIORITY[a.category] || 99;
-      const pb = IT_PRIORITY[b.category] || 99;
-      if (pa !== pb) return pa - pb;
-      return new Date(b.publishedAt) - new Date(a.publishedAt);
-    });
-
-    return results;
-  } catch (error) {
-    console.error('Error fetching IT news:', error.message);
-    return [];
-  }
+  return [...indiaJobsRss, ...indiaTechRss, ...indiaJobsApi, ...devTools, ...globalTech];
 };
 
-/**
- * fetchEducationNews — Hybrid NewsAPI + Google News India RSS
- */
-const fetchEducationNews = async (recentTitles) => {
-  try {
-    const indiaEduUrl = buildEverythingUrl(
-      'India AND (GATE OR IIT OR NIT OR AICTE OR UGC OR "B.Tech" OR scholarship OR "campus placement" OR ISRO OR hackathon)',
-      25
-    );
-    const globalScienceUrl = `${BASE_URL}/top-headlines?category=science&language=en&pageSize=20&apiKey=${NEWS_API_KEY}`;
+const fetchRawEducationPool = async () => {
+  const indiaEduUrl = buildEverythingUrl(
+    'India AND (GATE OR IIT OR NIT OR AICTE OR UGC OR "B.Tech" OR scholarship OR "campus placement" OR ISRO OR hackathon)',
+    25
+  );
+  const globalScienceUrl = `${BASE_URL}/top-headlines?category=science&language=en&pageSize=20&apiKey=${NEWS_API_KEY}`;
 
-    const [indiaEduRss, indiaEduApi, globalSci] = await Promise.all([
-      safeFetchGoogleNewsRSS('India B.Tech IIT NIT GATE AICTE UGC placement scholarship ISRO', true, 12),
-      safeFetchArticles(indiaEduUrl),
-      safeFetchArticles(globalScienceUrl),
-    ]);
+  const [indiaEduRss, indiaEduApi, globalSci] = await Promise.all([
+    safeFetchGoogleNewsRSS('(IIT OR NIT OR GATE OR AICTE OR UGC OR "B.Tech" OR scholarship OR ISRO OR hackathon) AND India', true, 16),
+    safeFetchArticles(indiaEduUrl),
+    safeFetchArticles(globalScienceUrl),
+  ]);
 
-    const combined = [...indiaEduRss, ...indiaEduApi, ...globalSci];
-    return mixIndiaAndWorld(combined, 6, 12, categorizeEducation, recentTitles);
-  } catch (error) {
-    console.error('Error fetching Education news:', error.message);
-    return [];
-  }
+  return [...indiaEduRss, ...indiaEduApi, ...globalSci];
 };
 
-/**
- * fetchGeneralNews — Hybrid NewsAPI + Google News India RSS
- */
-const fetchGeneralNews = async (recentTitles) => {
-  try {
-    const globalPolicyUrl = buildEverythingUrl(
-      '(economy OR "startup funding" OR fintech OR "Digital India" OR "AI regulation" OR semiconductor OR GCC) AND (India OR global OR tech)',
-      20
-    );
-    const globalBizUrl = `${BASE_URL}/top-headlines?category=business&language=en&pageSize=20&apiKey=${NEWS_API_KEY}`;
+const fetchRawGeneralPool = async () => {
+  const globalPolicyUrl = buildEverythingUrl(
+    '(economy OR "startup funding" OR fintech OR "Digital India" OR "AI regulation" OR semiconductor OR GCC) AND (India OR global OR tech)',
+    20
+  );
+  const globalBizUrl = `${BASE_URL}/top-headlines?category=business&language=en&pageSize=20&apiKey=${NEWS_API_KEY}`;
 
-    const [indiaBizRss, globalPolicyApi, globalBiz] = await Promise.all([
-      safeFetchGoogleNewsRSS('India tech startup funding economy Digital India fintech GCC', true, 10),
-      safeFetchArticles(globalPolicyUrl),
-      safeFetchArticles(globalBizUrl),
-    ]);
+  const [indiaBizRss, globalPolicyApi, globalBiz] = await Promise.all([
+    safeFetchGoogleNewsRSS('("startup funding" OR fintech OR unicorn OR "Digital India" OR semiconductor OR "GCC hiring") AND India', true, 14),
+    safeFetchArticles(globalPolicyUrl),
+    safeFetchArticles(globalBizUrl),
+  ]);
 
-    const combined = [...indiaBizRss, ...globalPolicyApi, ...globalBiz];
-    return mixIndiaAndWorld(combined, 4, 8, () => 'General', recentTitles);
-  } catch (error) {
-    console.error('Error fetching General news:', error.message);
-    return [];
-  }
+  return [...indiaBizRss, ...globalPolicyApi, ...globalBiz];
+};
+
+const fetchITNews = async (dedupTracker) => {
+  const tracker = dedupTracker || (await createDedupTracker(7, getTodayIST()));
+  const raw = await fetchRawITPool();
+  const results = mixIndiaAndWorld(raw, 10, 20, categorizeIT, tracker, 'it');
+
+  results.sort((a, b) => {
+    if (a.isIndia && !b.isIndia) return -1;
+    if (!a.isIndia && b.isIndia) return 1;
+    const pa = IT_PRIORITY[a.category] || 99;
+    const pb = IT_PRIORITY[b.category] || 99;
+    if (pa !== pb) return pa - pb;
+    return new Date(b.publishedAt) - new Date(a.publishedAt);
+  });
+
+  return results;
+};
+
+const fetchEducationNews = async (dedupTracker) => {
+  const tracker = dedupTracker || (await createDedupTracker(7, getTodayIST()));
+  const raw = await fetchRawEducationPool();
+  return mixIndiaAndWorld(raw, 6, 12, categorizeEducation, tracker, 'edu');
+};
+
+const fetchGeneralNews = async (dedupTracker) => {
+  const tracker = dedupTracker || (await createDedupTracker(7, getTodayIST()));
+  const raw = await fetchRawGeneralPool();
+  return mixIndiaAndWorld(raw, 4, 8, () => 'General', tracker, 'general');
 };
 
 const fetchAllNewsForDigest = async () => {
-  console.log('📰 Fetching FRESH student-focused news (60% India / 40% World) via NewsAPI + India RSS...');
+  console.log('📰 Fetching FRESH zero-repeat student-focused news (60% India / 40% World)...');
 
-  const recentTitles = await loadRecentDigestTitles(3);
+  const todayIST = getTodayIST();
+  // Seed shared dedup tracker across last 7 days (all non-empty prior digests)
+  const dedupTracker = await createDedupTracker(7, todayIST);
 
-  const [rawItNews, rawEduNews, rawGenNews] = await Promise.all([
-    fetchITNews(recentTitles),
-    fetchEducationNews(recentTitles),
-    fetchGeneralNews(recentTitles),
+  // Fetch all raw sources in parallel for maximum speed
+  const [rawItPool, rawEduPool, rawGenPool] = await Promise.all([
+    fetchRawITPool(),
+    fetchRawEducationPool(),
+    fetchRawGeneralPool(),
   ]);
+
+  // Select sequentially through the shared tracker so IT, Education, and World NEVER overlap!
+  const rawItNews = mixIndiaAndWorld(rawItPool, 10, 20, categorizeIT, dedupTracker, 'it');
+  rawItNews.sort((a, b) => {
+    if (a.isIndia && !b.isIndia) return -1;
+    if (!a.isIndia && b.isIndia) return 1;
+    const pa = IT_PRIORITY[a.category] || 99;
+    const pb = IT_PRIORITY[b.category] || 99;
+    if (pa !== pb) return pa - pb;
+    return new Date(b.publishedAt) - new Date(a.publishedAt);
+  });
+
+  const rawEduNews = mixIndiaAndWorld(rawEduPool, 6, 12, categorizeEducation, dedupTracker, 'edu');
+  const rawGenNews = mixIndiaAndWorld(rawGenPool, 4, 8, () => 'General', dedupTracker, 'general');
 
   const { itNews, educationNews, generalNews } = await enrichDigestSections({
     itNews: rawItNews,
@@ -488,11 +619,7 @@ const fetchAllNewsForDigest = async () => {
     generalNews: rawGenNews,
   });
 
-  console.log(`   ✅ IT: ${itNews.length} articles | Education: ${educationNews.length} | World: ${generalNews.length}`);
-
-  if (itNews.length === 0 && educationNews.length === 0 && generalNews.length === 0) {
-    console.warn('   ⚠️ No fresh news found across all sources.');
-  }
+  console.log(`   ✅ Zero-repeat Fresh News -> IT: ${itNews.length} | Education: ${educationNews.length} | World: ${generalNews.length}`);
 
   return { itNews, educationNews, generalNews };
 };
