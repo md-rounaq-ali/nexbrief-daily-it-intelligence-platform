@@ -368,10 +368,15 @@ router.get('/:date', async (req, res) => {
         '@context': 'https://schema.org',
         '@type': 'NewsArticle',
         headline: `NexBrief Daily IT & Tech Digest — ${displayDate}`,
+        image: [`${BASE_SITE_URL}/images/devto_cover.png`],
         datePublished: digest.sentAt || `${date}T01:30:00Z`,
         dateModified: digest.updatedAt || digest.sentAt || `${date}T01:30:00Z`,
         author: { '@type': 'Person', name: 'Md Rounaq Ali', url: 'https://md-rounaq-ali.netlify.app/' },
-        publisher: { '@type': 'Organization', name: 'NexBrief Daily News' },
+        publisher: {
+          '@type': 'Organization',
+          name: 'NexBrief Daily News',
+          logo: { '@type': 'ImageObject', url: `${BASE_SITE_URL}/images/logo.png` },
+        },
         mainEntityOfPage: `${BASE_SITE_URL}/archive/${date}`,
       })}
       </script>`;

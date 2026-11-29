@@ -32,7 +32,7 @@ app.get('/sitemap.xml', async (req, res) => {
 
     archiveUrlsXml = digests
       .map((d) => {
-        const lastMod = d.date;
+        const lastMod = /^\d{4}-\d{2}-\d{2}$/.test(d.date) ? d.date : today;
         return `
   <url>
     <loc>${baseUrl}/archive/${d.date}</loc>
@@ -56,8 +56,6 @@ app.get('/sitemap.xml', async (req, res) => {
     <priority>1.0</priority>
     <image:image>
       <image:loc>${baseUrl}/images/devto_cover.png</image:loc>
-      <image:title>NexBrief Daily News — Daily IT &amp; Tech Intelligence Platform</image:title>
-      <image:caption>Daily IT news, AI updates, software developer news, and IT Sector intelligence by Md Rounaq Ali</image:caption>
     </image:image>
   </url>
   <url>
@@ -69,7 +67,14 @@ app.get('/sitemap.xml', async (req, res) => {
 </urlset>`;
 
   res.header('Content-Type', 'application/xml; charset=utf-8');
+  res.header('Cache-Control', 'public, max-age=1800');
   res.send(xml);
+});
+
+app.get('/robots.txt', (req, res) => {
+  res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+  res.setHeader('Cache-Control', 'public, max-age=3600');
+  res.sendFile(path.join(__dirname, '../public/robots.txt'));
 });
 
 // Serve PWA & favicon assets explicitly with clean headers before static fallback
@@ -110,6 +115,9 @@ app.get('/api/health', (req, res) => {
 });
 
 // Serve frontend pages
+app.get('/', (req, res) => {
+  res.sendFile(path.join(__dirname, '../public/index.html'));
+});
 app.get('/dashboard', (req, res) => {
   res.sendFile(path.join(__dirname, '../public/dashboard.html'));
 });
@@ -117,8 +125,12 @@ app.get('/admin', (req, res) => {
   res.sendFile(path.join(__dirname, '../public/admin.html'));
 });
 
-app.get('*', (req, res) => {
-  res.sendFile(path.join(__dirname, '../public/index.html'));
+// Return proper 404 for unknown routes instead of Soft-404 HTTP 200 fallback
+app.use((req, res) => {
+  if (req.path.startsWith('/api/')) {
+    return res.status(404).json({ success: false, message: 'API endpoint not found' });
+  }
+  res.status(404).type('text/plain').send('Not Found');
 });
 
 // Global error handler

@@ -2,8 +2,11 @@ User-agent: *
 Allow: /
 Allow: /archive
 Allow: /archive/
+Allow: /css/
+Allow: /js/
 Allow: /images/
 Allow: /manifest.json
+Allow: /api/news/preview
 Disallow: /dashboard
 Disallow: /admin
 Disallow: /api/
