@@ -36,12 +36,16 @@ const verifyAdmin = async () => {
 
 // ── Tab Navigation ────────────────────────────────────────────────────────────
 const tabs = ['overview', 'subscribers', 'digests', 'send'];
+let isSentTodayLocked = false;
+let isProcessingToday = false;
+
 const switchAdminTab = (tab) => {
   tabs.forEach(t => {
     $(`#panel-${t}`)?.classList.toggle('active', t === tab);
     $(`#panel-${t}`)?.classList.toggle('hidden', t !== tab);
     $(`#tab-${t}`)?.classList.toggle('active', t === tab);
   });
+  if (tab === 'overview' || tab === 'send') loadStats();
   if (tab === 'subscribers') loadSubscribers();
   if (tab === 'digests') loadDigests();
 };
@@ -60,6 +64,53 @@ $('#admin-hamburger')?.addEventListener('click', openSidebar);
 $('#sidebar-close')?.addEventListener('click', closeSidebar);
 $('#sidebar-overlay')?.addEventListener('click', closeSidebar);
 
+const updateTriggerCardUI = (stats) => {
+  const btn = $('#trigger-digest-btn');
+  const warning = $('#trigger-warning');
+  const desc = $('#trigger-desc');
+  if (!btn) return;
+
+  isSentTodayLocked = Boolean(stats.sentToday);
+  isProcessingToday = Boolean(stats.processingToday);
+
+  if (isSentTodayLocked) {
+    const td = stats.todayDigest || {};
+    const sentTime = td.sentAt
+      ? new Date(td.sentAt).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' })
+      : 'earlier today';
+    const srcLabel = td.triggerSource ? ` · ${td.triggerSource.toUpperCase()}` : '';
+    const recip = td.recipientCount || 0;
+
+    btn.disabled = true;
+    btn.classList.add('btn-sent-locked');
+    btn.textContent = "✅ Already Sent Today";
+    if (desc) {
+      desc.textContent = "Today's daily briefing has already been delivered. NexBrief enforces a once-per-day rule — next delivery is tomorrow at 7:00 AM IST.";
+    }
+    if (warning) {
+      warning.className = 'send-warning locked';
+      warning.textContent = `✅ Delivered at ${sentTime} to ${recip} subscriber(s)${srcLabel}. Duplicate sends for today are blocked.`;
+    }
+  } else if (isProcessingToday) {
+    btn.disabled = true;
+    btn.classList.remove('btn-sent-locked');
+    btn.textContent = '⏳ Digest Currently Running...';
+    if (warning) {
+      warning.className = 'send-warning';
+      warning.textContent = "⏳ Today's digest is currently fetching news and emailing subscribers in the background.";
+    }
+  } else {
+    btn.disabled = false;
+    btn.classList.remove('btn-sent-locked');
+    btn.textContent = '🚀 Send Now to All Subscribers';
+    if (desc) {
+      desc.textContent = 'Manually trigger the daily digest right now. This will fetch the latest news and email all active subscribers.';
+    }
+    if (warning) {
+      warning.className = 'send-warning hidden';
+    }
+  }
+};
 
 // ── Load Stats ────────────────────────────────────────────────────────────────
 const loadStats = async () => {
@@ -80,21 +131,35 @@ const loadStats = async () => {
       $('#stat-push-subs').textContent = stats.pushSubscribers ?? 0;
     }
 
-    // Today status
+    // Today status card on Overview
     const todayIcon = $('#today-icon');
     const todayTitle = $('#today-title');
     const todaySub = $('#today-sub');
+    const todayCard = $('#today-status');
     if (stats.sentToday) {
+      const td = stats.todayDigest || {};
+      const sentTime = td.sentAt
+        ? new Date(td.sentAt).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' })
+        : 'earlier today';
+      const srcLabel = td.triggerSource ? ` via ${td.triggerSource}` : '';
       todayIcon.textContent = '✅';
       todayTitle.textContent = "Today's digest has been sent!";
-      todaySub.textContent = 'All active subscribers received their morning briefing.';
-      $('#today-status').style.borderColor = 'rgba(16,185,129,0.3)';
-      $('#trigger-warning').classList.remove('hidden');
+      todaySub.textContent = `Delivered to ${td.recipientCount || 0} subscriber(s) at ${sentTime}${srcLabel}. Next digest: 7:00 AM IST tomorrow.`;
+      if (todayCard) todayCard.style.borderColor = 'rgba(16,185,129,0.3)';
+    } else if (stats.processingToday) {
+      todayIcon.textContent = '⚙️';
+      todayTitle.textContent = "Today's digest is sending right now...";
+      todaySub.textContent = 'Fetching fresh news and emailing subscribers in the background.';
+      if (todayCard) todayCard.style.borderColor = 'rgba(99,102,241,0.35)';
+      setTimeout(loadStats, 4000);
     } else {
       todayIcon.textContent = '⏳';
       todayTitle.textContent = "Today's digest is pending.";
       todaySub.textContent = 'Scheduled for 7:00 AM IST. You can also trigger it manually.';
+      if (todayCard) todayCard.style.borderColor = '';
     }
+
+    updateTriggerCardUI(stats);
 
     // Recent digests table
     const tbody = $('#recent-digests-body');
@@ -103,6 +168,8 @@ const loadStats = async () => {
       tbody.innerHTML = '<tr><td colspan="6" style="text-align:center;color:var(--color-text-muted);padding:24px;">No digests sent yet.</td></tr>';
       return;
     }
+    const statusMap = { sent: 'status-sent', processing: 'status-draft', draft: 'status-draft', failed: 'status-failed' };
+    const statusLabel = { sent: '✓ Sent', processing: '⏳ Sending', draft: '⏳ Draft', failed: '✗ Failed' };
     stats.recentDigests.forEach(d => {
       const tr = document.createElement('tr');
       const dateStr = new Date(d.date + 'T00:00:00').toLocaleDateString('en-IN', { weekday: 'short', month: 'short', day: 'numeric' });
@@ -110,10 +177,11 @@ const loadStats = async () => {
       const openText = d.recipientCount > 0
         ? `${d.uniqueOpens || 0}/${d.recipientCount} (${d.openRate || 0}%)`
         : '—';
+      const st = d.status || 'sent';
       tr.innerHTML = `
         <td style="font-weight:600;"><a href="/archive/${d.date}" target="_blank" style="color:var(--color-primary-light);">${dateStr}</a></td>
-        <td><span class="status-badge status-sent">✓ Sent</span></td>
-        <td>${d.recipientCount} subscribers</td>
+        <td><span class="status-badge ${statusMap[st] || 'status-sent'}">${statusLabel[st] || st}</span></td>
+        <td>${d.recipientCount || 0} subscribers</td>
         <td><span class="status-badge" style="background:rgba(6,182,212,0.15);color:#67e8f9;">${openText}</span></td>
         <td>${d.pushSentCount || 0}</td>
         <td>${sentAt}</td>
@@ -206,8 +274,8 @@ const loadDigests = async () => {
     data.digests.forEach(d => {
       const tr = document.createElement('tr');
       const dateStr = new Date(d.date + 'T00:00:00').toLocaleDateString('en-IN', { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' });
-      const statusMap = { sent: 'status-sent', draft: 'status-draft', failed: 'status-failed' };
-      const statusLabel = { sent: '✓ Sent', draft: '⏳ Draft', failed: '✗ Failed' };
+      const statusMap = { sent: 'status-sent', processing: 'status-draft', draft: 'status-draft', failed: 'status-failed' };
+      const statusLabel = { sent: '✓ Sent', processing: '⏳ Sending', draft: '⏳ Draft', failed: '✗ Failed' };
       const sentAt = d.sentAt ? new Date(d.sentAt).toLocaleString('en-IN', { dateStyle: 'short', timeStyle: 'short' }) : '—';
       const openCell = d.recipientCount > 0
         ? `${d.uniqueOpens || 0}/${d.recipientCount} (${d.openRate || 0}%)`
@@ -273,6 +341,8 @@ document.querySelectorAll('.filter-btn').forEach(btn => {
 
 // ── Trigger Digest ────────────────────────────────────────────────────────────
 $('#trigger-digest-btn')?.addEventListener('click', async () => {
+  if (isSentTodayLocked || isProcessingToday) return;
+
   const btn = $('#trigger-digest-btn');
   const result = $('#trigger-result');
   btn.disabled = true;
@@ -281,26 +351,23 @@ $('#trigger-digest-btn')?.addEventListener('click', async () => {
   try {
     // Step 1: Wake up the Render server first (free tier sleeps after 15 min)
     btn.textContent = '⏳ Waking up server...';
-    result.textContent = '🔄 Starting server (this may take up to 60 seconds on free hosting)...';
+    result.textContent = '🔄 Connecting to server...';
     try {
       await fetch(`${API_BASE}/health`, { method: 'GET' });
     } catch (e) { /* ignore wake-up errors */ }
 
-    // Step 2: Wait 5 seconds for server to fully initialize
-    await new Promise(r => setTimeout(r, 5000));
-
-    // Step 3: Send the digest
+    // Step 2: Send the digest (with wait=true so admin gets the exact final status)
     btn.textContent = '📧 Sending digest...';
     result.textContent = '📬 Fetching news and sending emails...';
 
-    // Use AbortController for 120 second timeout (Render cold start can be slow)
+    // Use AbortController for 120 second timeout (Render cold start + AI can take 25-60s)
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), 120000);
 
     const res = await fetch(`${API_BASE}/newsletter/trigger`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-      body: JSON.stringify({}),
+      body: JSON.stringify({ wait: true }),
       signal: controller.signal,
     });
     clearTimeout(timeoutId);
@@ -308,13 +375,18 @@ $('#trigger-digest-btn')?.addEventListener('click', async () => {
     const data = await res.json();
     if (data.success) {
       if (data.status === 'skipped') {
-        result.textContent = `⚠️ Skipped: ${data.reason || 'Already sent today.'}`;
+        result.textContent = `✅ ${data.reason || 'Already sent today (once-per-day rule).'}`;
+        await loadStats();
+      } else if (data.status === 'processing') {
+        result.textContent = `⏳ ${data.reason || 'Digest is already running in background. Refreshing status...'}`;
+        await loadStats();
       } else if (data.status === 'sent') {
         result.textContent = `✅ Digest sent! ${data.sentTo} emails delivered, ${data.failed} failed.`;
-        loadStats();
+        await loadStats();
       } else {
-        result.textContent = `❌ Send failed. Check your Brevo API key.`;
+        result.textContent = `❌ Send failed${data.reason ? `: ${data.reason}` : '. Check your Brevo API key.'}`;
         result.className = 'send-result error-text';
+        await loadStats();
       }
     } else {
       result.textContent = `❌ Error: ${data.message}`;
@@ -322,19 +394,23 @@ $('#trigger-digest-btn')?.addEventListener('click', async () => {
     }
   } catch (err) {
     if (err.name === 'AbortError') {
-      result.textContent = '⏰ Request timed out. Render server may still be waking up. Wait 1 minute and try again.';
+      result.textContent = '⏰ Request timed out. Checking current delivery status...';
+      await loadStats();
     } else {
       result.textContent = '❌ Network error. Check your internet connection and try again.';
     }
     result.className = 'send-result error-text';
   } finally {
-    btn.disabled = false;
-    btn.textContent = '🚀 Send Now to All Subscribers';
+    if (!isSentTodayLocked && !isProcessingToday) {
+      btn.disabled = false;
+      btn.textContent = '🚀 Send Now to All Subscribers';
+    }
   }
 });
 
 // ── Send Test Email ───────────────────────────────────────────────────────────
 $('#send-test-btn')?.addEventListener('click', async () => {
+  const btn = $('#send-test-btn');
   const email = $('#test-email-input').value.trim();
   const result = $('#test-result');
   if (!email || !/^\S+@\S+\.\S+$/.test(email)) {
@@ -342,6 +418,7 @@ $('#send-test-btn')?.addEventListener('click', async () => {
     result.className = 'send-result error-text';
     return;
   }
+  btn.disabled = true;
   result.textContent = '⏳ Sending...';
   result.className = 'send-result';
   try {
@@ -360,6 +437,8 @@ $('#send-test-btn')?.addEventListener('click', async () => {
   } catch {
     result.textContent = '❌ Network error.';
     result.className = 'send-result error-text';
+  } finally {
+    btn.disabled = false;
   }
 });
 

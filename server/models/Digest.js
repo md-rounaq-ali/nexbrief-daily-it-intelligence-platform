@@ -51,7 +51,7 @@ const DigestSchema = new mongoose.Schema(
     },
     status: {
       type: String,
-      enum: ['draft', 'sent', 'failed'],
+      enum: ['draft', 'processing', 'sent', 'failed'],
       default: 'draft',
     },
     triggerSource: {

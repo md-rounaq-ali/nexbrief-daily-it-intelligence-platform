@@ -27,7 +27,7 @@ const computeOpenStats = (digest) => {
 router.get('/stats', protect, adminOnly, async (req, res) => {
   try {
     const todayDate = getTodayIST();
-    const [totalUsers, subscribedUsers, totalDigests, sentDigestsForRate, recentDigestsRaw, sentToday, pushSubscribers] = await Promise.all([
+    const [totalUsers, subscribedUsers, totalDigests, sentDigestsForRate, recentDigestsRaw, todayRecord, pushSubscribers] = await Promise.all([
       User.countDocuments(),
       User.countDocuments({ isSubscribed: true }),
       Digest.countDocuments({ status: 'sent' }),
@@ -35,15 +35,23 @@ router.get('/stats', protect, adminOnly, async (req, res) => {
         .sort({ date: -1 })
         .limit(30)
         .select('recipientCount openCount openedBy'),
-      Digest.find({ status: 'sent' })
+      Digest.find({ status: { $in: ['sent', 'processing', 'failed'] } })
         .sort({ date: -1 })
         .limit(7)
-        .select('date recipientCount sentAt triggerSource openCount openedBy pushSentCount'),
-      Digest.findOne({ date: todayDate, status: 'sent' }),
+        .select('date status recipientCount sentAt triggerSource openCount openedBy pushSentCount'),
+      Digest.findOne({ date: todayDate }).select('date status recipientCount sentAt triggerSource pushSentCount updatedAt'),
       PushSubscription.countDocuments({ isActive: true }),
     ]);
 
     const unsubscribedUsers = totalUsers - subscribedUsers;
+    const sentToday = Boolean(todayRecord && (todayRecord.status === 'sent' || (todayRecord.recipientCount || 0) > 0));
+    const processingToday = Boolean(
+      !sentToday &&
+      todayRecord &&
+      todayRecord.status === 'processing' &&
+      todayRecord.updatedAt &&
+      Date.now() - new Date(todayRecord.updatedAt).getTime() < 3 * 60 * 1000
+    );
 
     // Average open rate across recent tracked digests (where opens exist or recipientCount > 0)
     let trackedCount = 0;
@@ -65,6 +73,7 @@ router.get('/stats', protect, adminOnly, async (req, res) => {
       const { uniqueOpens, totalOpens: tOpens, openRate } = computeOpenStats(d);
       return {
         date: d.date,
+        status: d.status,
         recipientCount: d.recipientCount,
         sentAt: d.sentAt,
         triggerSource: d.triggerSource,
@@ -82,7 +91,18 @@ router.get('/stats', protect, adminOnly, async (req, res) => {
         subscribedUsers,
         unsubscribedUsers,
         totalDigests,
-        sentToday: !!sentToday,
+        sentToday,
+        processingToday,
+        todayDigest: todayRecord
+          ? {
+              date: todayRecord.date,
+              status: sentToday ? 'sent' : todayRecord.status,
+              recipientCount: todayRecord.recipientCount || 0,
+              sentAt: todayRecord.sentAt,
+              triggerSource: todayRecord.triggerSource,
+              pushSentCount: todayRecord.pushSentCount || 0,
+            }
+          : null,
         avgOpenRate,
         totalOpens,
         pushSubscribers,

@@ -5,6 +5,9 @@ const Digest = require('../models/Digest');
 const { fetchAllNewsForDigest } = require('../services/newsService');
 const { buildSmartFallbackInsight, cleanNewsText } = require('../services/aiService');
 const { getTodayIST } = require('../utils/dateIST');
+const { getActiveDigestRun } = require('../jobs/dailyDigest');
+
+const activeTodayFetches = new Map();
 
 /**
  * Normalize an article list for API responses (cleans text & guarantees whyItMatters)
@@ -62,25 +65,42 @@ router.get('/preview', async (req, res) => {
 router.get('/today', protect, async (req, res) => {
   try {
     const today = getTodayIST();
+    const isComplete = (doc) =>
+      doc && doc.itNews?.length > 0 && doc.educationNews?.length > 0 && doc.generalNews?.length > 0;
 
-    // Check if we have a complete cached digest (require all 3 sections to be non-empty so partial empty caches self-heal)
+    // 1. Check complete cached digest first
     let digest = await Digest.findOne({ date: today });
-    if (digest && digest.itNews?.length > 0 && digest.educationNews?.length > 0 && digest.generalNews?.length > 0) {
+    if (isComplete(digest)) {
       return res.json({ success: true, source: 'cache', digest: normalizeDigestForClient(digest) });
     }
 
-    // Fetch fresh news (with built-in dedup + AI Why-This-Matters enrichment)
-    const { itNews, educationNews, generalNews } = await fetchAllNewsForDigest();
-
-    if (!digest) {
-      digest = new Digest({ date: today, itNews, educationNews, generalNews });
-    } else {
-      digest.itNews = itNews;
-      digest.educationNews = educationNews;
-      digest.generalNews = generalNews;
+    // 2. If cron/manual dailyDigest is already running for today, wait for it rather than duplicating work
+    const activeCronRun = getActiveDigestRun(today);
+    if (activeCronRun) {
+      await activeCronRun.catch(() => null);
+      digest = await Digest.findOne({ date: today });
+      if (isComplete(digest)) {
+        return res.json({ success: true, source: 'cache', digest: normalizeDigestForClient(digest) });
+      }
     }
-    await digest.save();
 
+    // 3. Single-flight fetch across concurrent dashboard requests + atomic upsert (never E11000)
+    let fetchPromise = activeTodayFetches.get(today);
+    if (!fetchPromise) {
+      fetchPromise = (async () => {
+        const { itNews, educationNews, generalNews } = await fetchAllNewsForDigest();
+        return Digest.findOneAndUpdate(
+          { date: today },
+          { $set: { itNews, educationNews, generalNews } },
+          { upsert: true, new: true }
+        );
+      })().finally(() => {
+        activeTodayFetches.delete(today);
+      });
+      activeTodayFetches.set(today, fetchPromise);
+    }
+
+    digest = await fetchPromise;
     res.json({ success: true, source: 'fresh', digest: normalizeDigestForClient(digest) });
   } catch (error) {
     console.error('News fetch error:', error);

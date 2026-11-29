@@ -13,8 +13,8 @@
   <link rel="icon" type="image/svg+xml" href="/images/favicon.svg" />
   <link rel="shortcut icon" href="/images/favicon.png" type="image/x-icon" />
   <link rel="apple-touch-icon" href="/images/apple-touch-icon.png" />
-  <link rel="stylesheet" href="/css/style.css?v=4" />
-  <link rel="stylesheet" href="/css/admin.css?v=4" />
+  <link rel="stylesheet" href="/css/style.css?v=5" />
+  <link rel="stylesheet" href="/css/admin.css?v=5" />
 </head>
 <body class="admin-body">
 
@@ -219,9 +219,9 @@
         <div class="send-card">
           <div class="send-card-icon">📬</div>
           <h3>Send Today's Digest</h3>
-          <p>Manually trigger the daily digest right now. This will fetch the latest news and email all active subscribers.</p>
+          <p id="trigger-desc">Manually trigger the daily digest right now. This will fetch the latest news and email all active subscribers.</p>
           <div id="trigger-warning" class="send-warning hidden">
-            ⚠️ Today's digest has already been sent. Sending again will send a duplicate to all subscribers.
+            ⚠️ Today's digest has already been sent. Duplicate sends for the same day are blocked.
           </div>
           <button class="btn btn-primary" id="trigger-digest-btn">🚀 Send Now to All Subscribers</button>
           <div class="send-result" id="trigger-result"></div>
@@ -256,7 +256,7 @@
   <!-- Toast -->
   <div class="toast" id="toast" role="alert"></div>
 
-  <script src="/js/pwa.js?v=4"></script>
-  <script src="/js/admin.js?v=4"></script>
+  <script src="/js/pwa.js?v=5"></script>
+  <script src="/js/admin.js?v=5"></script>
 </body>
 </html>

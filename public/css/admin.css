@@ -180,6 +180,22 @@
   padding: 10px 14px;
   font-size: 13px;
   color: #fcd34d;
+  line-height: 1.5;
+}
+.send-warning.locked {
+  background: rgba(16,185,129,0.1);
+  border-color: rgba(16,185,129,0.35);
+  color: #6ee7b7;
+}
+.btn-sent-locked,
+#trigger-digest-btn:disabled.btn-sent-locked {
+  background: rgba(16,185,129,0.16) !important;
+  border: 1px solid rgba(16,185,129,0.38) !important;
+  color: #6ee7b7 !important;
+  box-shadow: none !important;
+  opacity: 0.9 !important;
+  cursor: not-allowed !important;
+  transform: none !important;
 }
 .send-result {
   font-size: 13px;
