@@ -176,6 +176,8 @@ const IRRELEVANT_KEYWORDS = [
   'astrology', 'zodiac', 'makeup', 'skincare', 'diet', 'weight loss',
   'leaked video', 'leaked photos', 'viral video', 'meme', 'tiktok viral',
   'election rally', 'vote bank', 'political party', 'minister speech',
+  'democrats', 'republicans', 'gop ', 'gop.', 'senator', 'congressman',
+  'white house', 'oval office', 'partisan', 'new york post', 'breitbart',
 ];
 
 const isRelevantArticle = (title, description) => {
