@@ -42,10 +42,13 @@ const decodeXmlEntities = (str = '') => {
 
 // ── Robust Deduplication Helpers (Exact URL + Normalized Title + Fuzzy Overlap) ──
 const STOP_WORDS = new Set([
+  'the', 'and', 'for', 'are', 'not', 'but', 'you', 'all', 'can', 'had', 'her',
+  'was', 'one', 'our', 'out', 'day', 'get', 'has', 'him', 'his', 'how', 'its',
+  'may', 'now', 'old', 'see', 'two', 'way', 'who', 'per', 'via', 'use', 'off',
   'with', 'that', 'this', 'from', 'into', 'over', 'amid', 'after', 'before',
   'about', 'india', 'indian', 'news', 'today', 'latest', 'report', 'reports',
   'says', 'said', 'will', 'have', 'been', 'more', 'most', 'your', 'their',
-  'what', 'when', 'where', 'here', 'how', 'why', 'than', 'only', 'also',
+  'what', 'when', 'where', 'here', 'why', 'than', 'only', 'also', 'added',
   'first', 'new', 'big', 'top', 'year', 'years', '2025', '2026', '2027',
 ]);
 
@@ -62,7 +65,7 @@ const extractTitleTokens = (title = '') => {
   const words = normalizeTitleExact(title).split(' ');
   const tokens = new Set();
   for (const w of words) {
-    if (w.length >= 4 && !STOP_WORDS.has(w)) {
+    if (w.length >= 3 && !STOP_WORDS.has(w)) {
       tokens.add(w);
     }
   }
@@ -81,16 +84,19 @@ const canonicalizeUrl = (rawUrl = '') => {
 };
 
 const isFuzzyTitleDuplicate = (candidateTokens, existingTokenSets) => {
-  if (!candidateTokens || candidateTokens.size < 3) return false;
+  if (!candidateTokens || candidateTokens.size < 2) return false;
   for (const existingSet of existingTokenSets) {
-    if (existingSet.size < 3) continue;
+    if (existingSet.size < 2) continue;
     let overlap = 0;
     for (const tok of candidateTokens) {
       if (existingSet.has(tok)) overlap++;
     }
     const minLen = Math.min(candidateTokens.size, existingSet.size);
-    // If >= 65% of meaningful words match (and at least 3 distinct shared words), treat as duplicate/syndicated story
-    if (overlap >= 3 && overlap / minLen >= 0.65) {
+    if (minLen === 2 && overlap === 2) {
+      return true;
+    }
+    // If >= 60% of meaningful words match (and at least 3 distinct shared words), treat as duplicate/syndicated story
+    if (minLen >= 3 && overlap >= 3 && overlap / minLen >= 0.60) {
       return true;
     }
   }
@@ -122,7 +128,7 @@ const createDedupTracker = async (days = 7, excludeDate = null) => {
             const norm = normalizeTitleExact(article.title);
             if (norm) seenTitles.add(norm);
             const toks = extractTitleTokens(article.title);
-            if (toks.size >= 3) tokenSets.push(toks);
+            if (toks.size >= 2) tokenSets.push(toks);
           }
         }
       }
@@ -149,7 +155,7 @@ const createDedupTracker = async (days = 7, excludeDate = null) => {
       if (cUrl) seenUrls.add(cUrl);
       if (norm) seenTitles.add(norm);
       const toks = extractTitleTokens(title);
-      if (toks.size >= 3) tokenSets.push(toks);
+      if (toks.size >= 2) tokenSets.push(toks);
     },
   };
 };
@@ -245,7 +251,7 @@ const safeFetchGoogleNewsRSS = async (searchQuery, markAsIndia = true, limit = 2
 };
 
 /**
- * STRICT RELEVANCE FILTER (Blocks gaming, entertainment, sports, politics op-eds, irrelevant junk)
+ * STRICT RELEVANCE FILTER (Blocks gaming, entertainment, sports, politics op-eds, package upload spam, irrelevant junk)
  */
 const IRRELEVANT_KEYWORDS = [
   'gta', 'grand theft auto', 'playstation', 'xbox', 'nintendo', 'gaming',
@@ -260,16 +266,21 @@ const IRRELEVANT_KEYWORDS = [
   'bollywood', 'fashion', 'beauty tips', 'recipe', 'cooking', 'horoscope',
   'astrology', 'zodiac', 'makeup', 'skincare', 'diet', 'weight loss',
   'leaked video', 'leaked photos', 'viral video', 'meme', 'tiktok viral',
-  'election rally', 'vote bank', 'political party', 'minister speech',
+  'election rally', 'vote bank', 'voters weigh', 'political party', 'minister speech',
   'democrats', 'republicans', 'gop ', 'gop.', 'senator', 'congressman',
   'white house', 'oval office', 'partisan', 'new york post', 'breitbart',
   'trump', 'bjp', 'oppn ', 'undermining democratic',
   'khabarhub', 'nepal', 'kathmandu', 'disaster shelter', 'cyclone shelter',
   'jsw motors', 'maiden car venture', 'handouts to a system',
+  'pypi.org', 'added to pypi', 'npmjs.com', 'crates.io', 'rubygems.org', 'packagist.org',
 ];
 
-const isRelevantArticle = (title, description, source) => {
-  const text = `${title || ''} ${description || ''} ${source || ''}`.toLowerCase();
+const PACKAGE_RELEASE_TITLE_REGEX = /^[a-z0-9][a-z0-9._-]{1,50}\s+v?\d+\.\d+(?:\.\d+)*(?:[a-z0-9._-]*)?$/i;
+
+const isRelevantArticle = (title, description, source, url = '') => {
+  const cleanTitle = cleanNewsText(title || '');
+  if (PACKAGE_RELEASE_TITLE_REGEX.test(cleanTitle)) return false;
+  const text = `${cleanTitle} ${description || ''} ${source || ''} ${url || ''}`.toLowerCase();
   return !IRRELEVANT_KEYWORDS.some((kw) => text.includes(kw));
 };
 
@@ -288,35 +299,41 @@ const isValidForSection = (sectionType, title, description) => {
 };
 
 /**
- * INDIA DETECTION — EXPANDED
+ * INDIA DETECTION — EXPANDED (Word-boundary matched to avoid false substring hits like 'nit' in 'united')
  */
+const INDIA_KEYWORDS = [
+  'india', 'indian', 'bharat',
+  'bangalore', 'bengaluru', 'mumbai', 'delhi', 'chennai',
+  'hyderabad', 'kolkata', 'pune', 'noida', 'gurugram', 'gurgaon',
+  'ahmedabad', 'coimbatore', 'kochi', 'bhubaneswar', 'jaipur',
+  'indore', 'nagpur', 'lucknow', 'chandigarh', 'thiruvananthapuram',
+  'iit', 'nit', 'iiit', 'iisc', 'bits pilani', 'nit trichy',
+  'aicte', 'ugc', 'mhrd', 'nep', 'nirf', 'swayam', 'nptel',
+  'isro', 'rbi', 'upi', 'cert-in', 'startup india', 'digital india',
+  'meity', 'nasscom', 'sebi', 'niti aayog', 'union budget',
+  'tcs', 'infosys', 'wipro', 'hcl', 'hcltech', 'cognizant', 'tech mahindra',
+  'mphasis', 'hexaware', 'mindtree', 'ltimindtree', 'persistent systems',
+  'freshworks', 'razorpay', 'cred', 'byju', 'naukri', 'zerodha',
+  'paytm', 'ola', 'flipkart', 'jio', 'reliance', 'adani',
+  'angel one', 'zoho', 'accenture india', 'amazon india',
+  'microsoft india', 'google india', 'oracle india', 'ibm india',
+  'deloitte india', 'capgemini india', 'times of india', 'economic times',
+  'hindustan times', 'moneycontrol', 'livemint', 'ndtv', 'business standard',
+  'analytics insight', 'analytics india',
+  'nifty', 'sensex', 'bse', 'nse',
+  'smart india hackathon', 'hiring india', 'placement india',
+  'tier 2', 'campus recruitment india',
+];
+
+const INDIA_KEYWORDS_REGEX = new RegExp(
+  `\\b(${INDIA_KEYWORDS.map((kw) => kw.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')})\\b`,
+  'i'
+);
+
 const isIndiaRelated = (title, description, source, forceIndia = false) => {
   if (forceIndia) return true;
-  const text = `${title} ${description || ''} ${source || ''}`.toLowerCase();
-  const indiaKeywords = [
-    'india', 'indian', 'bharat',
-    'bangalore', 'bengaluru', 'mumbai', 'delhi', 'chennai',
-    'hyderabad', 'kolkata', 'pune', 'noida', 'gurugram', 'gurgaon',
-    'ahmedabad', 'coimbatore', 'kochi', 'bhubaneswar', 'jaipur',
-    'indore', 'nagpur', 'lucknow', 'chandigarh', 'thiruvananthapuram',
-    'iit', 'nit', 'iiit', 'iisc', 'bits pilani', 'nit trichy',
-    'aicte', 'ugc', 'mhrd', 'nep', 'nirf', 'swayam', 'nptel',
-    'isro', 'rbi', 'upi', 'cert-in', 'startup india', 'digital india',
-    'meity', 'nasscom', 'sebi', 'niti aayog', 'union budget',
-    'tcs', 'infosys', 'wipro', 'hcl', 'cognizant', 'tech mahindra',
-    'mphasis', 'hexaware', 'mindtree', 'ltimindtree', 'persistent systems',
-    'freshworks', 'razorpay', 'cred', 'byju', 'naukri', 'zerodha',
-    'paytm', 'ola', 'flipkart', 'jio', 'reliance', 'adani',
-    'angel one', 'zoho', 'accenture india', 'amazon india',
-    'microsoft india', 'google india', 'oracle india', 'ibm india',
-    'deloitte india', 'capgemini india', 'times of india', 'economic times',
-    'hindustan times', 'moneycontrol', 'livemint', 'ndtv', 'business standard',
-    'analytics insight', 'analytics india',
-    'nifty', 'sensex', 'bse', 'nse',
-    'smart india hackathon', 'hiring india', 'placement india',
-    'tier 2', 'campus recruitment india',
-  ];
-  return indiaKeywords.some((kw) => text.includes(kw));
+  const text = `${title || ''} ${description || ''} ${source || ''}`;
+  return INDIA_KEYWORDS_REGEX.test(text);
 };
 
 const IT_PRIORITY = {
@@ -353,7 +370,7 @@ const mixIndiaAndWorld = (liveArticles, min, max, categorizeFn, dedupTracker, se
 
   const relevantArticles = cleanArticles.filter(
     (a) =>
-      isRelevantArticle(a.title, a.description, a.source?.name) &&
+      isRelevantArticle(a.title, a.description, a.source?.name, a.url) &&
       isValidForSection(sectionType, a.title, a.description)
   );
 
@@ -377,7 +394,7 @@ const mixIndiaAndWorld = (liveArticles, min, max, categorizeFn, dedupTracker, se
 
     batchSeenUrls.add(cUrl);
     batchSeenTitles.add(titleNorm);
-    if (toks.size >= 3) batchTokenSets.push(toks);
+    if (toks.size >= 2) batchTokenSets.push(toks);
 
     const cat = categorizeFn(`${cleanTitle} ${cleanDesc}`);
 
@@ -496,20 +513,22 @@ const categorizeEducation = (text) => {
 /**
  * Helper to build NewsAPI `/everything` URL using a 2-day IST date range
  */
+const EXCLUDED_DOMAINS = 'pypi.org,npmjs.com,crates.io,rubygems.org,hub.docker.com,packagist.org';
+
 const buildEverythingUrl = (query, pageSize = 25) => {
   const fromDate = getDaysAgoIST(2);
   const toDate = getTodayIST();
-  return `${BASE_URL}/everything?q=${encodeURIComponent(query)}&language=en&from=${fromDate}&to=${toDate}&sortBy=publishedAt&pageSize=${pageSize}&apiKey=${NEWS_API_KEY}`;
+  return `${BASE_URL}/everything?q=${encodeURIComponent(query)}&excludeDomains=${EXCLUDED_DOMAINS}&language=en&from=${fromDate}&to=${toDate}&sortBy=publishedAt&pageSize=${pageSize}&apiKey=${NEWS_API_KEY}`;
 };
 
 const fetchRawITPool = async () => {
   const indiaJobsUrl = buildEverythingUrl(
     'India AND ("IT hiring" OR "tech hiring" OR internship OR "campus placement" OR fresher OR TCS OR Infosys OR Wipro OR HCL OR Cognizant OR Accenture OR "software engineer")',
-    25
+    40
   );
   const devToolsUrl = buildEverythingUrl(
     '(OpenAI OR ChatGPT OR Gemini OR Claude OR "Agentic AI" OR React OR Python OR GitHub OR cybersecurity OR AWS OR Kubernetes) AND (developer OR software OR AI OR cloud OR programming)',
-    25
+    40
   );
   const globalTechUrl = `${BASE_URL}/top-headlines?category=technology&language=en&pageSize=30&apiKey=${NEWS_API_KEY}`;
 
