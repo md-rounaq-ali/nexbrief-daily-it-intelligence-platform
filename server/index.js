@@ -10,9 +10,6 @@ const { startDailyDigestJob } = require('./jobs/dailyDigest');
 const app = express();
 const PORT = process.env.PORT || 3000;
 
-// Connect to MongoDB
-connectDB();
-
 // Middleware
 app.use(cors());
 app.use(express.json());
@@ -28,7 +25,8 @@ app.get('/sitemap.xml', async (req, res) => {
     const digests = await Digest.find({ status: 'sent' })
       .sort({ date: -1 })
       .limit(500)
-      .select('date updatedAt');
+      .select('date updatedAt')
+      .lean();
 
     archiveUrlsXml = digests
       .map((d) => {
@@ -139,11 +137,16 @@ app.use((err, req, res, next) => {
   res.status(500).json({ success: false, message: 'Internal server error' });
 });
 
-// Start server
-app.listen(PORT, () => {
-  console.log(`\n🚀 NexBrief server running on http://localhost:${PORT}`);
-  console.log(`📧 Daily digest scheduled at 7:00 AM IST\n`);
+// Connect to MongoDB BEFORE accepting HTTP traffic so cold starts never return 5xx on early crawler hits
+const startServer = async () => {
+  await connectDB();
+  app.listen(PORT, () => {
+    console.log(`\n🚀 NexBrief server running on http://localhost:${PORT}`);
+    console.log(`📧 Daily digest scheduled at 7:00 AM IST\n`);
 
-  // Start cron job
-  startDailyDigestJob();
-});
+    // Start cron job
+    startDailyDigestJob();
+  });
+};
+
+startServer();

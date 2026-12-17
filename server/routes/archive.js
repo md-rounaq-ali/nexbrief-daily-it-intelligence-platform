@@ -79,7 +79,7 @@ const renderSharedLayout = ({ title, description, canonicalPath, jsonLdScripts =
   <link rel="icon" type="image/png" href="/images/favicon.png" />
   <link rel="icon" type="image/svg+xml" href="/images/favicon.svg" />
   <link rel="apple-touch-icon" href="/images/apple-touch-icon.png" />
-  <link rel="stylesheet" href="/css/style.css?v=6" />
+  <link rel="stylesheet" href="/css/style.css?v=7" />
 </head>
 <body>
   <nav class="navbar scrolled" id="navbar">
@@ -154,8 +154,13 @@ const renderSharedLayout = ({ title, description, canonicalPath, jsonLdScripts =
     document.getElementById('archive-mobile-toggle')?.addEventListener('click', () => {
       document.getElementById('archive-mobile-drawer')?.classList.toggle('hidden');
     });
-    // Handle Copy Link buttons on archive cards
+    // Handle Copy Link & Social Share button clicks on archive cards
     document.addEventListener('click', async (e) => {
+      const shareBtn = e.target.closest('.share-action-btn');
+      if (shareBtn?.dataset.shareHref) {
+        window.open(shareBtn.dataset.shareHref, '_blank', 'noopener,noreferrer');
+        return;
+      }
       const btn = e.target.closest('.copy-share-btn');
       if (!btn) return;
       const url = btn.dataset.url;
@@ -196,7 +201,7 @@ const renderArchiveArticleCard = (art) => {
           <span class="archive-source-tag">📰 ${escapeHtml(art.source || 'News Source')}</span>
         </div>
         <h3 class="archive-article-title">
-          <a href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(title)}</a>
+          <a href="${escapeHtml(url)}" target="_blank" rel="nofollow noopener noreferrer">${escapeHtml(title)}</a>
         </h3>
         <p class="archive-article-desc">${escapeHtml(desc)}</p>
         <div class="why-matters-box">
@@ -205,12 +210,12 @@ const renderArchiveArticleCard = (art) => {
         </div>
         <div class="archive-article-actions">
           <div class="article-share-row">
-            <a href="https://api.whatsapp.com/send?text=${waText}" target="_blank" rel="noopener noreferrer" class="mini-share-btn share-wa" title="Share on WhatsApp">WhatsApp</a>
-            <a href="https://www.linkedin.com/sharing/share-offsite/?url=${encodedUrl}" target="_blank" rel="noopener noreferrer" class="mini-share-btn share-li" title="Share on LinkedIn">LinkedIn</a>
-            <a href="https://twitter.com/intent/tweet?text=${encodedTitle}&url=${encodedUrl}" target="_blank" rel="noopener noreferrer" class="mini-share-btn share-x" title="Post on X">X</a>
+            <button type="button" class="mini-share-btn share-wa share-action-btn" data-share-href="https://api.whatsapp.com/send?text=${waText}" title="Share on WhatsApp">WhatsApp</button>
+            <button type="button" class="mini-share-btn share-li share-action-btn" data-share-href="https://www.linkedin.com/sharing/share-offsite/?url=${encodedUrl}" title="Share on LinkedIn">LinkedIn</button>
+            <button type="button" class="mini-share-btn share-x share-action-btn" data-share-href="https://twitter.com/intent/tweet?text=${encodedTitle}&url=${encodedUrl}" title="Post on X">X</button>
             <button type="button" class="mini-share-btn share-copy copy-share-btn" data-url="${escapeHtml(url)}" title="Copy link">📋 Copy</button>
           </div>
-          <a href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer" class="archive-read-link">Read Full ↗</a>
+          <a href="${escapeHtml(url)}" target="_blank" rel="nofollow noopener noreferrer" class="archive-read-link">Read Full ↗</a>
         </div>
       </div>
     </article>
@@ -231,7 +236,8 @@ router.get('/', async (req, res) => {
         .sort({ date: -1 })
         .skip(skip)
         .limit(limit)
-        .select('date itNews educationNews generalNews sentAt recipientCount'),
+        .select('date itNews educationNews generalNews sentAt recipientCount')
+        .lean(),
       Digest.countDocuments({ status: 'sent' }),
     ]);
 
@@ -271,13 +277,18 @@ router.get('/', async (req, res) => {
       })
       .join('');
 
+    const pageLinks = Array.from({ length: totalPages }, (_, i) => {
+      const p = i + 1;
+      return `<a href="/archive${p > 1 ? `?page=${p}` : ''}" class="archive-page-num${p === page ? ' active' : ''}"${p === page ? ' aria-current="page"' : ''}>${p}</a>`;
+    }).join('');
+
     const paginationHtml =
       totalPages > 1
-        ? `<div class="archive-pagination">
-            ${page > 1 ? `<a href="/archive?page=${page - 1}" class="btn btn-ghost btn-sm">← Newer Editions</a>` : ''}
-            <span class="archive-page-info">Page ${page} of ${totalPages} (${totalCount} Digests)</span>
-            ${page < totalPages ? `<a href="/archive?page=${page + 1}" class="btn btn-ghost btn-sm">Older Editions →</a>` : ''}
-          </div>`
+        ? `<nav class="archive-pagination" aria-label="Archive pages">
+            ${page > 1 ? `<a href="/archive${page - 1 > 1 ? `?page=${page - 1}` : ''}" class="btn btn-ghost btn-sm">← Newer</a>` : ''}
+            <div class="archive-page-numbers">${pageLinks}</div>
+            ${page < totalPages ? `<a href="/archive?page=${page + 1}" class="btn btn-ghost btn-sm">Older →</a>` : ''}
+          </nav>`
         : '';
 
     const bodyHtml = `
@@ -299,6 +310,7 @@ router.get('/', async (req, res) => {
       ${paginationHtml}
     `;
 
+    res.setHeader('Cache-Control', 'public, max-age=600');
     res.send(
       renderSharedLayout({
         title: `Digest Archive${page > 1 ? ` (Page ${page})` : ''} — NexBrief Daily IT News`,
@@ -331,7 +343,7 @@ router.get('/:date', async (req, res) => {
       );
     }
 
-    const digest = await Digest.findOne({ date, status: 'sent' });
+    const digest = await Digest.findOne({ date, status: 'sent' }).lean();
     if (!digest) {
       return res.status(404).send(
         renderSharedLayout({
@@ -345,18 +357,29 @@ router.get('/:date', async (req, res) => {
 
     // Previous and next sent digest dates for navigation
     const [prevDigest, nextDigest] = await Promise.all([
-      Digest.findOne({ status: 'sent', date: { $lt: date } }).sort({ date: -1 }).select('date'),
-      Digest.findOne({ status: 'sent', date: { $gt: date } }).sort({ date: 1 }).select('date'),
+      Digest.findOne({ status: 'sent', date: { $lt: date } }).sort({ date: -1 }).select('date').lean(),
+      Digest.findOne({ status: 'sent', date: { $gt: date } }).sort({ date: 1 }).select('date').lean(),
     ]);
 
     const displayDate = formatDisplayDate(date);
     const itList = digest.itNews || [];
     const eduList = digest.educationNews || [];
     const worldList = digest.generalNews || [];
+    const leadIt = cleanNewsText(itList[0]?.title || '');
+    const leadEdu = cleanNewsText(eduList[0]?.title || '');
+    const leadWorld = cleanNewsText(worldList[0]?.title || '');
     const topTitles = [...itList, ...eduList]
       .slice(0, 3)
       .map((a) => cleanNewsText(a.title))
       .join(' · ');
+
+    const summaryHighlights = [
+      leadIt ? `Top IT & AI story: ${leadIt}.` : '',
+      leadEdu ? `Education & science highlight: ${leadEdu}.` : '',
+      leadWorld ? `Global & business watch: ${leadWorld}.` : '',
+    ]
+      .filter(Boolean)
+      .join(' ');
 
     const pageDescription = topTitles
       ? `${displayDate} IT & Tech Briefing: ${topTitles.slice(0, 155)}`
@@ -368,6 +391,7 @@ router.get('/:date', async (req, res) => {
         '@context': 'https://schema.org',
         '@type': 'NewsArticle',
         headline: `NexBrief Daily IT & Tech Digest — ${displayDate}`,
+        description: pageDescription,
         image: [`${BASE_SITE_URL}/images/devto_cover.png`],
         datePublished: digest.sentAt || `${date}T01:30:00Z`,
         dateModified: digest.updatedAt || digest.sentAt || `${date}T01:30:00Z`,
@@ -379,6 +403,17 @@ router.get('/:date', async (req, res) => {
         },
         mainEntityOfPage: `${BASE_SITE_URL}/archive/${date}`,
       })}
+      </script>
+      <script type="application/ld+json">
+      ${JSON.stringify({
+        '@context': 'https://schema.org',
+        '@type': 'BreadcrumbList',
+        itemListElement: [
+          { '@type': 'ListItem', position: 1, name: 'Home', item: `${BASE_SITE_URL}/` },
+          { '@type': 'ListItem', position: 2, name: 'Archive', item: `${BASE_SITE_URL}/archive` },
+          { '@type': 'ListItem', position: 3, name: displayDate, item: `${BASE_SITE_URL}/archive/${date}` },
+        ],
+      })}
       </script>`;
 
     const bodyHtml = `
@@ -388,8 +423,9 @@ router.get('/:date', async (req, res) => {
 
       <section class="archive-hero">
         <div class="section-badge">📅 Edition · ${escapeHtml(displayDate)}</div>
-        <h1 class="archive-title">Daily IT &amp; Tech Digest</h1>
+        <h1 class="archive-title">${escapeHtml(displayDate)} — Daily IT &amp; Tech Digest</h1>
         <p class="archive-subtitle">${itList.length} IT &amp; Jobs · ${eduList.length} Education &amp; Research · ${worldList.length} World Headlines</p>
+        ${summaryHighlights ? `<p class="archive-editorial-summary"><strong>Edition Briefing:</strong> ${escapeHtml(summaryHighlights)}</p>` : ''}
         <div class="archive-countdown-bar">
           <span class="countdown-pulse-dot"></span>
           <span>Next digest in:</span>
@@ -440,6 +476,7 @@ router.get('/:date', async (req, res) => {
       </section>
     `;
 
+    res.setHeader('Cache-Control', 'public, max-age=3600');
     res.send(
       renderSharedLayout({
         title: `NexBrief Digest (${displayDate}) — Daily IT News & Jobs`,
