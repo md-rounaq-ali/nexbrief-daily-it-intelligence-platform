@@ -277,9 +277,47 @@ const IRRELEVANT_KEYWORDS = [
 
 const PACKAGE_RELEASE_TITLE_REGEX = /^[a-z0-9][a-z0-9._-]{1,50}\s+v?\d+\.\d+(?:\.\d+)*(?:[a-z0-9._-]*)?$/i;
 
+// Block any non-Latin scripts (Chinese, Japanese, Korean, Thai, Arabic/Persian, Cyrillic, Hebrew, Greek, Indic, fullwidth CJK punct)
+const NON_ENGLISH_SCRIPT_REGEX = /[\u0370-\u03ff\u0400-\u04ff\u0590-\u05ff\u0600-\u08ff\u0900-\u0d7f\u0e00-\u0e7f\u1100-\u11ff\u3000-\u30ff\u3130-\u318f\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af\uf900-\ufaff\uff00-\uffef]/;
+
+// Distinct non-English function words (require >= 2 matches so loanwords/names never false-positive)
+const FOREIGN_STOPWORDS = new Set([
+  'pour', 'avec', 'dans', 'sont', 'cette', 'nous', 'vous', 'selon', 'nouvelle', 'nouveau', 'après', 'être',
+  'como', 'sobre', 'cuando', 'donde', 'pero', 'también', 'según', 'hacer', 'puede', 'desde', 'ahora', 'empresa',
+  'wird', 'nicht', 'eine', 'einer', 'einem', 'sich', 'über', 'durch', 'gegen', 'werden', 'kann', 'auch', 'noch', 'unter', 'wenn', 'dass', 'für',
+  'adalah', 'untuk', 'dengan', 'yang', 'akan', 'pada', 'dalam', 'bisa', 'tidak', 'dari', 'secara', 'lebih', 'sebagai', 'sudah',
+  'nella', 'della', 'sono', 'anche', 'perché', 'questo', 'questa', 'pela', 'pelo', 'não', 'você', 'muito',
+]);
+
+const isEnglishArticle = (title, description, source = '') => {
+  const cleanTitle = cleanNewsText(title || '');
+  const cleanDesc = cleanNewsText(description || '');
+  const cleanSource = cleanNewsText(source || '');
+  const combined = `${cleanTitle} ${cleanDesc} ${cleanSource}`;
+
+  if (NON_ENGLISH_SCRIPT_REGEX.test(combined)) return false;
+
+  // Reject articles whose headline contains no ASCII English words
+  if (!/[a-zA-Z]{2,}/.test(cleanTitle)) return false;
+
+  // Reject Latin-script non-English articles (heavy diacritics or 2+ foreign function words)
+  const accentedMatches = `${cleanTitle} ${cleanDesc}`.match(/[\u00c0-\u024f]/g) || [];
+  if (accentedMatches.length >= 3) return false;
+
+  const words = `${cleanTitle} ${cleanDesc}`.toLowerCase().match(/\p{L}{3,}/gu) || [];
+  const foreignHits = new Set();
+  for (const w of words) {
+    if (FOREIGN_STOPWORDS.has(w)) foreignHits.add(w);
+    if (foreignHits.size >= 2) return false;
+  }
+
+  return true;
+};
+
 const isRelevantArticle = (title, description, source, url = '') => {
   const cleanTitle = cleanNewsText(title || '');
   if (PACKAGE_RELEASE_TITLE_REGEX.test(cleanTitle)) return false;
+  if (!isEnglishArticle(cleanTitle, description, source)) return false;
   const text = `${cleanTitle} ${description || ''} ${source || ''} ${url || ''}`.toLowerCase();
   return !IRRELEVANT_KEYWORDS.some((kw) => text.includes(kw));
 };
@@ -287,7 +325,7 @@ const isRelevantArticle = (title, description, source, url = '') => {
 /**
  * Section-specific topic validators so unrelated articles cannot leak into IT or Education.
  */
-const IT_TOPIC_REGEX = /\b(ai|artificial intelligence|machine learning|llm|chatgpt|openai|gemini|claude|copilot|software|developer|developers|coding|programming|python|javascript|typescript|react|node\.js|flutter|rust|java|github|open source|framework|api|sdk|cybersecurity|cyber|data breach|ransomware|malware|vulnerability|zero-day|zero day|cert-in|cloud|aws|azure|google cloud|devops|docker|kubernetes|microservice|tcs|infosys|wipro|hcl|hcltech|cognizant|accenture|tech mahindra|capgemini|ltimindtree|it hiring|tech hiring|tech job|software engineer|internship|fresher|campus placement|off-campus|半导体|semiconductor|nvidia|chipmaker|tech layoff|saas|startup|tech sector|database|sql|mongodb|data center)\b/i;
+const IT_TOPIC_REGEX = /\b(ai|artificial intelligence|machine learning|llm|chatgpt|openai|gemini|claude|copilot|software|developer|developers|coding|programming|python|javascript|typescript|react|node\.js|flutter|rust|java|github|open source|framework|api|sdk|cybersecurity|cyber|data breach|ransomware|malware|vulnerability|zero-day|zero day|cert-in|cloud|aws|azure|google cloud|devops|docker|kubernetes|microservice|tcs|infosys|wipro|hcl|hcltech|cognizant|accenture|tech mahindra|capgemini|ltimindtree|it hiring|tech hiring|tech job|software engineer|internship|fresher|campus placement|off-campus|semiconductor|nvidia|chipmaker|tech layoff|saas|startup|tech sector|database|sql|mongodb|data center)\b/i;
 
 const EDU_TOPIC_REGEX = /\b(university|college|campus|student|students|degree|education|edtech|b\.tech|m\.tech|engineering|gate|aicte|ugc|iit|nit|iiit|iisc|bits|scholarship|placement|placements|hackathon|nptel|swayam|exam|curriculum|research|researchers|scientists|scientific|study|discovery|breakthrough|space|isro|nasa|satellite|pslv|quantum|physics|chemistry|biology|robotics)\b/i;
 
@@ -513,7 +551,12 @@ const categorizeEducation = (text) => {
 /**
  * Helper to build NewsAPI `/everything` URL using a 2-day IST date range
  */
-const EXCLUDED_DOMAINS = 'pypi.org,npmjs.com,crates.io,rubygems.org,hub.docker.com,packagist.org';
+const EXCLUDED_DOMAINS = [
+  'pypi.org', 'npmjs.com', 'crates.io', 'rubygems.org', 'hub.docker.com', 'packagist.org',
+  '36kr.com', 'blognone.com', 'ithome.com.tw', 'cna.com.tw', 'udn.com', 'ltn.com.tw',
+  'ettoday.net', 'yahoo.co.jp', 'itmedia.co.jp', 'gigazine.net', 'impress.co.jp',
+  'techbang.com', 'habr.com', 'xataka.com', 'heise.de', 'golem.de',
+].join(',');
 
 const buildEverythingUrl = (query, pageSize = 25) => {
   const fromDate = getDaysAgoIST(2);
@@ -643,4 +686,4 @@ const fetchAllNewsForDigest = async () => {
   return { itNews, educationNews, generalNews };
 };
 
-module.exports = { fetchITNews, fetchEducationNews, fetchGeneralNews, fetchAllNewsForDigest };
+module.exports = { fetchITNews, fetchEducationNews, fetchGeneralNews, fetchAllNewsForDigest, isEnglishArticle };
